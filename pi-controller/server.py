@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import threading
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -57,6 +58,34 @@ _switch_connected: bool = False   # True ONLY after wait_for_connection() return
 _lock = threading.Lock()
 
 
+def _ensure_piscan() -> None:
+    """Force the BT adapter into page-scan + inquiry-scan (discoverable) mode.
+
+    Why this is needed:
+        NXBT sets the adapter name and class correctly, but on Pi 5 / BlueZ 5.66
+        it does not reliably enable PSCAN+ISCAN (discoverable + connectable).
+        Without this, the Switch 2 cannot see the controller on the
+        Change Grip/Order screen, even though the NXBT process is running.
+
+    This is safe to call redundantly — hciconfig is idempotent.
+    We call it after create_controller so NXBT has already registered its
+    profile before we make the adapter visible.
+    """
+    try:
+        result = subprocess.run(
+            ["hciconfig", "hci0", "piscan"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            log.info("hci0 scan mode set to PSCAN+ISCAN (discoverable)")
+        else:
+            log.warning("hciconfig piscan returned non-zero: %s", result.stderr.strip())
+    except Exception as exc:
+        log.warning("Could not set piscan mode: %s — pairing may fail", exc)
+
+
 def _ensure_controller() -> tuple[nxbt.Nxbt, int]:
     """Lazily create the NXBT controller and wait for Switch 2 connection.
 
@@ -72,6 +101,9 @@ def _ensure_controller() -> tuple[nxbt.Nxbt, int]:
         if _controller_index is None:
             log.info("Creating Pro Controller...")
             _controller_index = _nx.create_controller(nxbt.PRO_CONTROLLER)
+            # Force discoverable mode AFTER NXBT has registered its profile.
+            # Without this on Pi 5 + BlueZ 5.66, the Switch can't see the controller.
+            _ensure_piscan()
             log.info("Waiting for Switch 2 to connect...")
             log.info("Switch 2 must be on Change Grip/Order screen for first connection.")
             _nx.wait_for_connection(_controller_index)

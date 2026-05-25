@@ -60,15 +60,53 @@ if (( CURRENT_MAJOR < REQUIRED_MAJOR )) || \
 fi
 
 # 3. BlueZ service config — disable plugins that interfere with NXBT
+#
+# Why a systemd drop-in instead of patching the main service file:
+#   Pi OS ships a drop-in at /etc/systemd/system/bluetooth.service.d/override.conf
+#   that overrides ExecStart. systemd drop-ins take precedence over the base
+#   unit file, so patching /lib/systemd/system/bluetooth.service has no effect
+#   when an override exists. We write OUR OWN drop-in that replaces ExecStart
+#   with the correct flags, which then wins over the Pi OS drop-in.
+#
+# Flags:
+#   -C / --compat   expose deprecated BlueZ DBUS interfaces that NXBT uses
+#   --noplugin=*    disable ALL plugins (prevents BlueZ's HID plugin competing
+#                   with NXBT's HID profile registration)
 echo ""
 echo "==> Step 3/6: Configuring BlueZ service..."
+
+OVERRIDE_DIR=/etc/systemd/system/bluetooth.service.d
+sudo mkdir -p "$OVERRIDE_DIR"
+
+# Write a drop-in that takes priority over any existing override
+sudo tee "$OVERRIDE_DIR/nxbt.conf" >/dev/null <<'EOF'
+[Service]
+# Clear any inherited ExecStart from other drop-ins or the base unit
+ExecStart=
+# Use --compat (-C) and disable all plugins so NXBT can own the HID profile
+ExecStart=/usr/libexec/bluetooth/bluetoothd -C --noplugin=*
+EOF
+
+echo "    Wrote $OVERRIDE_DIR/nxbt.conf"
+
+# Also patch the base file for environments without the Pi OS override
 BT_SERVICE=/lib/systemd/system/bluetooth.service
-if ! grep -q -- "--noplugin=\\*" "$BT_SERVICE"; then
-    echo "    Patching $BT_SERVICE to disable conflicting plugins..."
+if grep -q "ExecStart=/usr/lib/bluetooth/bluetoothd" "$BT_SERVICE" 2>/dev/null; then
     sudo sed -i 's|ExecStart=/usr/lib/bluetooth/bluetoothd|ExecStart=/usr/lib/bluetooth/bluetoothd --compat --noplugin=*|' "$BT_SERVICE"
-    sudo systemctl daemon-reload
 fi
+
+sudo systemctl daemon-reload
 sudo systemctl restart bluetooth
+sleep 2
+
+# Verify the running process has the right flags
+RUNNING_FLAGS=$(systemctl show bluetooth --property=ExecStart --no-pager | grep -o '\-\-noplugin=[^ "]*')
+if [[ "$RUNNING_FLAGS" == "--noplugin=*" ]]; then
+    echo "    ✓ bluetoothd running with --noplugin=*"
+else
+    echo "    ⚠️  bluetoothd flags: $RUNNING_FLAGS (expected --noplugin=*)"
+    echo "    Current ExecStart: $(systemctl show bluetooth --property=ExecStart --no-pager)"
+fi
 
 # 4. Python 3.11 venv + NXBT install
 echo ""
