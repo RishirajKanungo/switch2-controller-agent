@@ -53,12 +53,18 @@ log = logging.getLogger("pi-controller")
 
 _nx: Optional[nxbt.Nxbt] = None
 _controller_index: Optional[int] = None
+_switch_connected: bool = False   # True ONLY after wait_for_connection() returns
 _lock = threading.Lock()
 
 
 def _ensure_controller() -> tuple[nxbt.Nxbt, int]:
-    """Lazily create the NXBT controller and wait for Switch 2 connection."""
-    global _nx, _controller_index
+    """Lazily create the NXBT controller and wait for Switch 2 connection.
+
+    _switch_connected is set to True only AFTER wait_for_connection() succeeds.
+    _controller_index is set earlier (by create_controller), so do NOT use it
+    as a proxy for "Switch is paired" — use _switch_connected for that.
+    """
+    global _nx, _controller_index, _switch_connected
     with _lock:
         if _nx is None:
             log.info("Starting NXBT...")
@@ -69,6 +75,7 @@ def _ensure_controller() -> tuple[nxbt.Nxbt, int]:
             log.info("Waiting for Switch 2 to connect...")
             log.info("Switch 2 must be on Change Grip/Order screen for first connection.")
             _nx.wait_for_connection(_controller_index)
+            _switch_connected = True
             log.info("✓ Connected to Switch 2")
     return _nx, _controller_index
 
@@ -140,12 +147,16 @@ class SequenceRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict:
-    """Is the bridge alive and connected to the Switch?"""
-    nx, idx = _nx, _controller_index
-    connected = nx is not None and idx is not None
+    """Is the bridge alive and the Switch actually paired?
+
+    connected=True means wait_for_connection() has returned successfully.
+    connected=False means either NXBT hasn't started yet, or we're still
+    waiting for the Switch to appear on Change Grip/Order.
+    """
     return {
-        "connected": connected,
-        "controller_index": idx,
+        "connected": _switch_connected,
+        "controller_index": _controller_index,
+        "pairing": _controller_index is not None and not _switch_connected,
     }
 
 
