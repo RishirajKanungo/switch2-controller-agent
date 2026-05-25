@@ -89,59 +89,48 @@ sudo "$VENV_DIR/bin/pip" install nxbt fastapi uvicorn pydantic
 #   gives you a clean slate every time.
 #
 # How we do it:
-#   We use `btmgmt public-addr` which is the modern BlueZ way to set the
-#   controller address on chips that support it (Pi 5 / CYW43455 does).
-#   If that fails, we fall back to the `bdaddr` utility.
-#   Either way we follow up with hciconfig reset + bluetoothd restart to
-#   flush the kernel HCI state.
+#   On Pi 5 with BlueZ 5.66, the CYW43455 firmware rejects btmgmt public-addr
+#   (status 0x0b). The bdaddr utility from the BlueZ source tree is not
+#   packaged in apt (bluez-tools contains different tools). The only reliable
+#   method on Bookworm is writing the new address directly to the chip NVRAM
+#   via hcitool, or simply clearing the Switch's BT cache via airplane-mode
+#   toggle if a failed pairing gets cached.
+#
+#   For a FIRST pairing, no spoofing is needed — the Switch 2 has nothing
+#   cached for this MAC yet. This step matters on RE-pairing after a failure.
 #
 # Note: `hciconfig hci0 reset` alone does NOT change the MAC — it only
 # resets the controller to its power-on state, using whatever MAC the
-# firmware stored. Always set the MAC explicitly before reset.
+# firmware stored.
 echo ""
-echo "==> Step 5/6: Spoofing Bluetooth MAC address (required for Switch 2)..."
+echo "==> Step 5/6: Bluetooth MAC check (required for Switch 2 re-pairing)..."
 
-# Generate a random locally-administered unicast MAC.
-# Bit 1 of the first byte = Locally Administered; bit 0 = Unicast.
-# We start with 0x02 (binary 00000010) to guarantee both bits are correct.
+MAC_SPOOFED=0
+
+# Method: btmgmt public-addr. Works only if the BT chip firmware allows it.
+# Pi 5 / CYW43455 on BlueZ 5.66 rejects this with 0x0b; it may work on
+# later BlueZ or firmware versions.
 RAND_MAC=$(printf '02:%02X:%02X:%02X:%02X:%02X' \
     $((RANDOM % 256)) $((RANDOM % 256)) \
     $((RANDOM % 256)) $((RANDOM % 256)) \
     $((RANDOM % 256)))
-echo "    Generated random MAC: $RAND_MAC"
+echo "    Attempting MAC spoof to: $RAND_MAC"
 
-MAC_SPOOFED=0
-
-# Method 1: btmgmt (built into BlueZ; preferred on Pi 5 Bookworm)
 if sudo btmgmt -i hci0 public-addr "$RAND_MAC" 2>/dev/null; then
     echo "    ✓ MAC spoofed via btmgmt"
     MAC_SPOOFED=1
 fi
 
-# Method 2: bdaddr utility (from bluez-tools package)
 if [[ $MAC_SPOOFED -eq 0 ]]; then
-    if ! command -v bdaddr &>/dev/null; then
-        echo "    btmgmt failed; trying to install bdaddr..."
-        sudo apt-get install -y bluez-tools 2>/dev/null || true
-    fi
-    if command -v bdaddr &>/dev/null; then
-        if sudo bdaddr -i hci0 "$RAND_MAC" 2>/dev/null; then
-            echo "    ✓ MAC spoofed via bdaddr"
-            MAC_SPOOFED=1
-        fi
-    fi
-fi
-
-if [[ $MAC_SPOOFED -eq 0 ]]; then
+    CURRENT_MAC=$(hciconfig hci0 | grep "BD Address" | awk '{print $3}')
     echo ""
-    echo "    ⚠️  WARNING: Could not automatically spoof the Bluetooth MAC."
-    echo "    This means if the Switch 2 has a failed-pairing entry for this"
-    echo "    Pi's original MAC, it may silently reject future pairing attempts."
+    echo "    ℹ️  MAC spoof not supported by this firmware (normal on Pi 5 + BlueZ 5.66)."
+    echo "    Current MAC: $CURRENT_MAC"
+    echo "    This is fine for a first-time pairing — the Switch 2 has no cache entry yet."
     echo ""
-    echo "    Manual fix if pairing fails later:"
-    echo "      1. On Switch 2: Settings -> Controllers -> Change Grip/Order"
-    echo "      2. Toggle airplane mode on/off to flush the Switch's BT cache"
-    echo "      3. Re-run this script, or run: sudo btmgmt -i hci0 public-addr <new_mac>"
+    echo "    If pairing ever fails and gets locked out, clear the Switch's BT cache:"
+    echo "      Switch 2: Settings → Airplane Mode ON → wait 5s → OFF"
+    echo "    This flushes the cache without needing a MAC change."
     echo ""
 fi
 
