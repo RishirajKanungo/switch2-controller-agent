@@ -1,0 +1,36 @@
+# Secrets and local config
+.env
+*.local.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Project data — large, derived, or capture-card output
+data/raw_videos/
+data/frames/
+data/labels/
+data/models/
+data/logs/
+data/templates/  # except hand-curated templates; remove this line once we have a curated set
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
